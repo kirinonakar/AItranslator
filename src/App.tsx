@@ -127,18 +127,19 @@ const providerSupportsModelSync = (provider: Provider) =>
   provider === "LM Studio" ||
   provider === "Ollama" ||
   provider === "Ollama Cloud" ||
+  provider === "Google" ||
   provider === "Unsloth Desktop" ||
   provider === "OpenCode Zen" ||
   provider === "OpenCode Go";
-const providerUsesCuratedModelList = (provider: Provider) => provider === "Google" || provider === "Cerebras";
 
 const getStoredModel = (provider: Provider) => {
   const saved = localStorage.getItem(`modelName_${provider}`);
   const knownModels = getProviderModels(provider);
-  if (saved && (!providerUsesCuratedModelList(provider) || knownModels.includes(saved))) return saved;
+  if (saved && (provider !== "Cerebras" || knownModels.includes(saved))) return saved;
 
   const legacy = localStorage.getItem("modelName");
-  if (legacy && (!providerUsesCuratedModelList(provider) || knownModels.includes(legacy))) return legacy;
+  const acceptsLegacyModel = provider !== "Google" && provider !== "Cerebras";
+  if (legacy && (acceptsLegacyModel || knownModels.includes(legacy))) return legacy;
 
   return getProviderDefaultModel(provider);
 };
@@ -185,23 +186,6 @@ const readInitialProvider = (): Provider => {
 const readInitialThinking = (): ThinkingLevel => {
   const saved = localStorage.getItem("thinking");
   return saved && THINKING_LEVELS.includes(saved as ThinkingLevel) ? (saved as ThinkingLevel) : "default";
-};
-
-const readInitialModel = (initialProvider: Provider): string => {
-  const saved = localStorage.getItem(`modelName_${initialProvider}`);
-  if (saved) {
-    const models = getProviderModels(initialProvider);
-    if (!providerUsesCuratedModelList(initialProvider) || models.includes(saved)) return saved;
-    return getProviderDefaultModel(initialProvider);
-  }
-
-  const legacySaved = localStorage.getItem("modelName");
-  if (legacySaved) {
-    const models = getProviderModels(initialProvider);
-    if (!providerUsesCuratedModelList(initialProvider) || models.includes(legacySaved)) return legacySaved;
-  }
-
-  return getProviderDefaultModel(initialProvider);
 };
 
 const supportedFileExtensions = SUPPORTED_FILE_TYPES.split(",").map((extension) => extension.trim().toLowerCase());
@@ -258,16 +242,18 @@ const extractModelNames = (payload: unknown) => {
     .filter((name): name is string => Boolean(name)) ?? [];
 };
 
-const fetchProviderModels = async (baseUrl: string, apiKey?: string) => {
+const fetchProviderModels = async (baseUrl: string, apiKey: string | undefined, signal: AbortSignal) => {
   const normalizedApiKey = normalizeApiKey(apiKey);
   if (isTauriRuntime()) {
     return callTauri<string[]>("fetch_provider_models", { baseUrl, apiKey: normalizedApiKey || null });
   }
 
   const params = new URLSearchParams({ baseUrl });
-  if (normalizedApiKey) params.set("apiKey", normalizedApiKey);
 
-  const response = await fetch(`/__provider_models?${params.toString()}`);
+  const response = await fetch(`/__provider_models?${params.toString()}`, {
+    headers: normalizedApiKey ? { authorization: `Bearer ${normalizedApiKey}` } : undefined,
+    signal,
+  });
   if (!response.ok) {
     const body = await response.text().catch(() => "");
     throw new Error(`HTTP ${response.status}: ${body || response.statusText}`);
@@ -620,6 +606,8 @@ function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const savedApiKeyRef = useRef("");
   const currentKeyProviderRef = useRef<Provider | null>(null);
+  const browserApiKeysRef = useRef<Partial<Record<Provider, string>>>({});
+  const modelSyncControllerRef = useRef<AbortController | null>(null);
   const resumeInfo = useRef<Partial<Record<TabId, { startChunk: number; existingOutput: string; inputText: string; chunkSize: number }>>>({});
   const cleanOutputRef = useRef<{ text: string; file: string; summary: string }>({ text: "", file: "", summary: "" });
 
@@ -743,20 +731,22 @@ function App() {
       return;
     }
 
+    let active = true;
     setHasLoadedApiKey(false);
     callTauri<string>(commands.load)
+      .catch(() => "")
       .then((key) => {
+        if (!active) return;
         const normalized = normalizeApiKey(key);
         savedApiKeyRef.current = normalized;
         currentKeyProviderRef.current = provider;
         setApiKey(normalized);
-      })
-      .catch(() => {
-        savedApiKeyRef.current = "";
-        currentKeyProviderRef.current = provider;
-        setApiKey("");
-      })
-      .finally(() => setHasLoadedApiKey(true));
+        setHasLoadedApiKey(true);
+      });
+
+    return () => {
+      active = false;
+    };
   }, [provider]);
 
   useEffect(() => {
@@ -877,24 +867,35 @@ function App() {
   }, []);
 
   const syncModels = useCallback(async (options?: { automatic?: boolean }) => {
-    if (!providerSupportsModelSync(provider)) return;
+    if (!providerSupportsModelSync(provider) || !hasLoadedApiKey) return;
 
     if (providerRequiresApiKey(provider) && !normalizeApiKey(apiKey)) {
       if (!options?.automatic) setNotice(`Enter your ${provider} API Key to fetch models.`);
       return;
     }
 
+    modelSyncControllerRef.current?.abort();
+    const controller = new AbortController();
+    modelSyncControllerRef.current = controller;
     setIsSyncingModels(true);
     setNotice(options?.automatic ? `Auto-syncing ${provider} models...` : `Fetching models from ${provider}...`);
     try {
-      const fetchedModels = await fetchProviderModels(baseUrl, providerRequiresApiKey(provider) ? apiKey : undefined);
+      const listedModels = await fetchProviderModels(baseUrl, providerRequiresApiKey(provider) ? apiKey : undefined, controller.signal);
+      if (controller.signal.aborted) return;
+
+      const fetchedModels = provider === "Google"
+        ? [...new Set(listedModels.map((model) => model.replace(/^models\//, "")).filter(Boolean))]
+        : listedModels;
       if (fetchedModels.length === 0) {
         setNotice(`Could not fetch models from ${provider}.`);
         return;
       }
 
       setModels(fetchedModels);
-      if (provider === "Ollama") {
+      if (provider === "Google") {
+        const fallbackModel = fetchedModels.includes(DEFAULT_GOOGLE_MODEL) ? DEFAULT_GOOGLE_MODEL : fetchedModels[0];
+        setGoogleModel((prev) => (fetchedModels.includes(prev) ? prev : fallbackModel));
+      } else if (provider === "Ollama") {
         setOllamaModel((prev) => (fetchedModels.includes(prev) ? prev : fetchedModels[0]));
       } else if (provider === "Ollama Cloud") {
         setOllamaCloudModel((prev) => (fetchedModels.includes(prev) ? prev : fetchedModels[0]));
@@ -909,21 +910,31 @@ function App() {
       }
       setNotice(`Fetched ${fetchedModels.length} model(s).`);
     } catch (error) {
-      setNotice(`${options?.automatic ? "Auto sync" : "Model sync"} failed: ${String(error)}`);
+      if (!controller.signal.aborted) {
+        setNotice(`${options?.automatic ? "Auto sync" : "Model sync"} failed: ${String(error)}`);
+      }
     } finally {
-      setIsSyncingModels(false);
+      if (modelSyncControllerRef.current === controller) {
+        modelSyncControllerRef.current = null;
+        setIsSyncingModels(false);
+      }
     }
-  }, [apiKey, baseUrl, provider]);
+  }, [apiKey, baseUrl, hasLoadedApiKey, provider]);
 
   useEffect(() => {
+    setIsSyncingModels(false);
     if (!providerSupportsModelSync(provider) || !hasLoadedApiKey) return;
 
     const timer = window.setTimeout(() => {
       void syncModels({ automatic: true });
     }, 350);
 
-    return () => window.clearTimeout(timer);
-  }, [baseUrl, hasLoadedApiKey, provider, syncModels]);
+    return () => {
+      window.clearTimeout(timer);
+      modelSyncControllerRef.current?.abort();
+      modelSyncControllerRef.current = null;
+    };
+  }, [hasLoadedApiKey, provider, syncModels]);
 
   const buildTextRequest = (text: string, chunkSize: number, source?: Language, originalFileName?: string): AiRequest => ({
     ...baseRequest,
@@ -1350,7 +1361,19 @@ function App() {
                   <span>Provider</span>
                   <span className="status-chip provider-status" title={notice}>{notice}</span>
                 </div>
-                <select value={provider} onChange={(event) => setProvider(event.target.value as Provider)}>
+                <select value={provider} onChange={(event) => {
+                  const nextProvider = event.target.value as Provider;
+                  if (nextProvider === provider) return;
+
+                  if (isTauriRuntime()) {
+                    setApiKey("");
+                    setHasLoadedApiKey(false);
+                  } else {
+                    browserApiKeysRef.current[provider] = apiKey;
+                    setApiKey(browserApiKeysRef.current[nextProvider] ?? "");
+                  }
+                  setProvider(nextProvider);
+                }}>
                   {PROVIDERS.map((item) => (
                     <option key={item} value={item}>
                       {item}
@@ -1402,7 +1425,7 @@ function App() {
                     ))}
                   </select>
                   {providerSupportsModelSync(provider) && (
-                    <button className="icon-button compact" type="button" onClick={() => void syncModels()} disabled={isSyncingModels} aria-label="Sync models">
+                    <button className="icon-button compact" type="button" onClick={() => void syncModels()} disabled={isSyncingModels || !hasLoadedApiKey} aria-label="Sync models">
                       <RefreshCw size={17} className={isSyncingModels ? "spinning" : ""} />
                     </button>
                   )}

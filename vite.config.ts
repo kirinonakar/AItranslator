@@ -58,7 +58,7 @@ export default defineConfig({
               return;
             }
 
-            const authorization = optionalBearerAuthorization(apiKey);
+            const authorization = req.headers.authorization ?? optionalBearerAuthorization(apiKey);
             const upstream = await fetch(modelsEndpoint(baseUrl), {
               headers: {
                 accept: "application/json",

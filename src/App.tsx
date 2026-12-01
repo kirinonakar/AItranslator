@@ -32,6 +32,7 @@ import {
   DEFAULT_OLLAMA_MODEL,
   DEFAULT_OPENCODE_GO_MODEL,
   DEFAULT_OPENCODE_ZEN_MODEL,
+  DEFAULT_OPENROUTER_MODEL,
   DEFAULT_UNSLOTH_DESKTOP_MODEL,
   GOOGLE_BASE_URL,
   GOOGLE_MODELS,
@@ -44,6 +45,8 @@ import {
   OPENCODE_GO_MODELS,
   OPENCODE_ZEN_BASE_URL,
   OPENCODE_ZEN_MODELS,
+  OPENROUTER_BASE_URL,
+  OPENROUTER_MODELS,
   PROVIDERS,
   SOURCE_LANGUAGES,
   SUPPORTED_FILE_TYPES,
@@ -86,6 +89,7 @@ const getProviderBaseUrl = (provider: Provider) => {
   if (provider === "Unsloth Desktop") return UNSLOTH_DESKTOP_BASE_URL;
   if (provider === "OpenCode Zen") return OPENCODE_ZEN_BASE_URL;
   if (provider === "OpenCode Go") return OPENCODE_GO_BASE_URL;
+  if (provider === "OpenRouter") return OPENROUTER_BASE_URL;
   return DEFAULT_BASE_URL;
 };
 
@@ -97,6 +101,7 @@ const getProviderModels = (provider: Provider) => {
   if (provider === "Unsloth Desktop") return UNSLOTH_DESKTOP_MODELS;
   if (provider === "OpenCode Zen") return OPENCODE_ZEN_MODELS;
   if (provider === "OpenCode Go") return OPENCODE_GO_MODELS;
+  if (provider === "OpenRouter") return OPENROUTER_MODELS;
   return LM_STUDIO_MODELS;
 };
 
@@ -108,6 +113,7 @@ const getProviderDefaultModel = (provider: Provider) => {
   if (provider === "Unsloth Desktop") return DEFAULT_UNSLOTH_DESKTOP_MODEL;
   if (provider === "OpenCode Zen") return DEFAULT_OPENCODE_ZEN_MODEL;
   if (provider === "OpenCode Go") return DEFAULT_OPENCODE_GO_MODEL;
+  if (provider === "OpenRouter") return DEFAULT_OPENROUTER_MODEL;
   return LM_STUDIO_MODELS[0];
 };
 
@@ -122,7 +128,8 @@ const providerRequiresApiKey = (provider: Provider) =>
   provider === "Ollama Cloud" ||
   provider === "Unsloth Desktop" ||
   provider === "OpenCode Zen" ||
-  provider === "OpenCode Go";
+  provider === "OpenCode Go" ||
+  provider === "OpenRouter";
 const providerSupportsModelSync = (provider: Provider) =>
   provider === "LM Studio" ||
   provider === "Ollama" ||
@@ -130,12 +137,14 @@ const providerSupportsModelSync = (provider: Provider) =>
   provider === "Google" ||
   provider === "Unsloth Desktop" ||
   provider === "OpenCode Zen" ||
-  provider === "OpenCode Go";
+  provider === "OpenCode Go" ||
+  provider === "OpenRouter";
 
 const getStoredModel = (provider: Provider) => {
   const saved = localStorage.getItem(`modelName_${provider}`);
   const knownModels = getProviderModels(provider);
   if (saved && (provider !== "Cerebras" || knownModels.includes(saved))) return saved;
+  if (provider === "OpenRouter") return DEFAULT_OPENROUTER_MODEL;
 
   const legacy = localStorage.getItem("modelName");
   const acceptsLegacyModel = provider !== "Google" && provider !== "Cerebras";
@@ -165,6 +174,9 @@ const getProviderApiKeyCommands = (provider: Provider) => {
   if (provider === "OpenCode Go") {
     return { load: "load_opencode_go_api_key", save: "save_opencode_go_api_key", label: "OpenCode Go" };
   }
+  if (provider === "OpenRouter") {
+    return { load: "load_openrouter_api_key", save: "save_openrouter_api_key", label: "OpenRouter" };
+  }
   return null;
 };
 
@@ -179,6 +191,7 @@ const readInitialProvider = (): Provider => {
   if (normalized === "unsloth desktop" || normalized === "unslothdesktop" || normalized === "unsloth") return "Unsloth Desktop";
   if (normalized === "opencode zen" || normalized === "opencodezen" || normalized === "zen") return "OpenCode Zen";
   if (normalized === "opencode go" || normalized === "opencodego" || normalized === "go") return "OpenCode Go";
+  if (normalized === "openrouter") return "OpenRouter";
   if (normalized === "lm studio" || normalized === "lmstudio") return "LM Studio";
   return "LM Studio";
 };
@@ -332,6 +345,18 @@ const postBrowserChatCompletion = async (request: AiRequest, prompt: string, str
     : request.provider === "Ollama"
       ? DEFAULT_OLLAMA_API_KEY
       : DEFAULT_LM_API_KEY;
+  if (request.provider === "OpenRouter" && !apiKey) {
+    throw new Error("Enter your OpenRouter API Key.");
+  }
+
+  const { thinking, provider } = request;
+  const thinkingParameters = thinking === "default"
+    ? {}
+    : provider === "OpenRouter"
+      ? { reasoning: { effort: thinking === "disabled" ? "none" : thinking } }
+      : provider === "Unsloth Desktop" && thinking === "disabled"
+        ? { enable_thinking: false }
+        : { thinking };
   const response = await fetch("/__chat_completions", {
     method: "POST",
     headers: {
@@ -345,11 +370,7 @@ const postBrowserChatCompletion = async (request: AiRequest, prompt: string, str
         messages: [{ role: "user", content: prompt }],
         temperature: request.temperature,
         stream,
-        ...(request.provider === "Unsloth Desktop" && request.thinking === "disabled"
-          ? { enable_thinking: false }
-          : request.thinking !== "default"
-            ? { thinking: request.thinking }
-            : {}),
+        ...thinkingParameters,
       },
     }),
     signal,
@@ -545,6 +566,7 @@ function App() {
   const [unslothDesktopModel, setUnslothDesktopModel] = useState<string>(() => getStoredModel("Unsloth Desktop"));
   const [opencodeZenModel, setOpenCodeZenModel] = useState<string>(() => getStoredModel("OpenCode Zen"));
   const [opencodeGoModel, setOpenCodeGoModel] = useState<string>(() => getStoredModel("OpenCode Go"));
+  const [openRouterModel, setOpenRouterModel] = useState<string>(() => getStoredModel("OpenRouter"));
 
   const modelName =
     provider === "Google"
@@ -561,7 +583,9 @@ function App() {
                 ? opencodeZenModel
                 : provider === "OpenCode Go"
                   ? opencodeGoModel
-                  : lmStudioModel;
+                  : provider === "OpenRouter"
+                    ? openRouterModel
+                    : lmStudioModel;
 
 
   const [temperature, setTemperature] = useState(0.3);
@@ -691,6 +715,13 @@ function App() {
       localStorage.setItem("modelName", opencodeGoModel);
     }
   }, [opencodeGoModel, provider]);
+
+  useEffect(() => {
+    localStorage.setItem("modelName_OpenRouter", openRouterModel);
+    if (provider === "OpenRouter") {
+      localStorage.setItem("modelName", openRouterModel);
+    }
+  }, [openRouterModel, provider]);
 
   useEffect(() => {
     localStorage.setItem("thinking", thinking);
@@ -891,7 +922,7 @@ function App() {
         return;
       }
 
-      setModels(fetchedModels);
+      setModels(provider === "OpenRouter" ? includeSelectedModel(fetchedModels, DEFAULT_OPENROUTER_MODEL) : fetchedModels);
       if (provider === "Google") {
         const fallbackModel = fetchedModels.includes(DEFAULT_GOOGLE_MODEL) ? DEFAULT_GOOGLE_MODEL : fetchedModels[0];
         setGoogleModel((prev) => (fetchedModels.includes(prev) ? prev : fallbackModel));
@@ -905,6 +936,8 @@ function App() {
         setOpenCodeZenModel((prev) => (fetchedModels.includes(prev) ? prev : fetchedModels[0]));
       } else if (provider === "OpenCode Go") {
         setOpenCodeGoModel((prev) => (fetchedModels.includes(prev) ? prev : fetchedModels[0]));
+      } else if (provider === "OpenRouter") {
+        setOpenRouterModel((prev) => (fetchedModels.includes(prev) ? prev : DEFAULT_OPENROUTER_MODEL));
       } else {
         setLmStudioModel((prev) => (fetchedModels.includes(prev) ? prev : fetchedModels[0]));
       }
@@ -1298,11 +1331,12 @@ function App() {
   }, [activeTab, loadDroppedTextFilePath]);
 
   const onFileSelected = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const input = event.currentTarget;
+    const file = input.files?.[0];
     if (!file) return;
 
+    input.value = "";
     await loadTextFile(file);
-    event.currentTarget.value = "";
   };
 
   const onFileDragOver = (event: DragEvent<HTMLDivElement>) => {
@@ -1414,6 +1448,8 @@ function App() {
                       setOpenCodeZenModel(val);
                     } else if (provider === "OpenCode Go") {
                       setOpenCodeGoModel(val);
+                    } else if (provider === "OpenRouter") {
+                      setOpenRouterModel(val);
                     } else {
                       setLmStudioModel(val);
                     }

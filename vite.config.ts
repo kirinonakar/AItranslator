@@ -20,6 +20,13 @@ const openCodeSessionHeaders = (baseUrl: string): Record<string, string> =>
 
 const modelsEndpoint = (baseUrl: string) => {
   const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  if (trimmed === "https://openrouter.ai/api/v1") {
+    const url = new URL(`${trimmed}/models`);
+    url.searchParams.set("input_modalities", "text");
+    url.searchParams.set("output_modalities", "text");
+    url.searchParams.set("endpoints", "/api/v1/chat/completions");
+    return url.toString();
+  }
   return trimmed.endsWith("/models") ? trimmed : `${trimmed}/models`;
 };
 

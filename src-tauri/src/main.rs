@@ -41,7 +41,7 @@ const UNSLOTH_DESKTOP_CREDENTIAL_USER: &str = "API Key";
 const OPENCODE_ZEN_CREDENTIAL_TARGET: &str = "AI Universal Translator: OpenCode Zen API Key";
 const OPENCODE_ZEN_CREDENTIAL_USER: &str = "API Key";
 const OPENCODE_GO_CREDENTIAL_TARGET: &str = "AI Universal Translator: OpenCode Go API Key";
-const OPENCODE_GO_CREDENTIAL_USER: &str = "API Key";
+const OPENROUTER_CREDENTIAL_TARGET: &str = "AI Universal Translator: OpenRouter API Key";
 const BEARER_PREFIX: &str = "Bearer ";
 
 #[derive(Default)]
@@ -369,39 +369,42 @@ fn save_opencode_zen_api_key(api_key: String) -> Result<(), String> {
     }
 }
 
-#[cfg(windows)]
 #[tauri::command]
 fn load_opencode_go_api_key() -> Result<String, String> {
-    match read_credential_api_key(OPENCODE_GO_CREDENTIAL_TARGET) {
-        Ok(Some(api_key)) => Ok(api_key),
-        Ok(None) => Ok(String::new()),
-        Err(error) => Err(error),
-    }
+    read_credential_api_key(OPENCODE_GO_CREDENTIAL_TARGET).map(Option::unwrap_or_default)
 }
 
-#[cfg(not(windows))]
-#[tauri::command]
-fn load_opencode_go_api_key() -> Result<String, String> {
-    Ok(String::new())
-}
-
-#[cfg(windows)]
 #[tauri::command]
 fn save_opencode_go_api_key(api_key: String) -> Result<(), String> {
-    let api_key = normalize_google_api_key(&api_key);
+    write_credential_api_key(OPENCODE_GO_CREDENTIAL_TARGET, "OpenCode Go", &api_key)
+}
+
+#[tauri::command]
+fn load_openrouter_api_key() -> Result<String, String> {
+    read_credential_api_key(OPENROUTER_CREDENTIAL_TARGET).map(Option::unwrap_or_default)
+}
+
+#[tauri::command]
+fn save_openrouter_api_key(api_key: String) -> Result<(), String> {
+    write_credential_api_key(OPENROUTER_CREDENTIAL_TARGET, "OpenRouter", &api_key)
+}
+
+#[cfg(windows)]
+fn write_credential_api_key(target: &str, provider: &str, api_key: &str) -> Result<(), String> {
+    let api_key = normalize_google_api_key(api_key);
     if api_key.is_empty() {
-        delete_credential(OPENCODE_GO_CREDENTIAL_TARGET)
+        delete_credential(target)
     } else {
         let mut secret = api_key.into_bytes();
         if secret.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
-            return Err(
-                "OpenCode Go API key is too long for Windows Credential Manager.".to_string(),
-            );
+            return Err(format!(
+                "{provider} API key is too long for Windows Credential Manager."
+            ));
         }
 
-        let mut target_name = to_wide(OPENCODE_GO_CREDENTIAL_TARGET);
-        let mut user_name = to_wide(OPENCODE_GO_CREDENTIAL_USER);
-        let mut comment = to_wide("OpenCode Go API key for AI Universal Translator");
+        let mut target_name = to_wide(target);
+        let mut user_name = to_wide("API Key");
+        let mut comment = to_wide(&format!("{provider} API key for AI Universal Translator"));
         let mut credential = CREDENTIALW::default();
         credential.Type = CRED_TYPE_GENERIC;
         credential.TargetName = target_name.as_mut_ptr();
@@ -421,9 +424,8 @@ fn save_opencode_go_api_key(api_key: String) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-#[tauri::command]
-fn save_opencode_go_api_key(api_key: String) -> Result<(), String> {
-    if normalize_google_api_key(&api_key).is_empty() {
+fn write_credential_api_key(_target: &str, _provider: &str, api_key: &str) -> Result<(), String> {
+    if normalize_google_api_key(api_key).is_empty() {
         Ok(())
     } else {
         Err("Windows Credential Manager is only available on Windows.".to_string())
@@ -492,6 +494,11 @@ fn read_credential_api_key(target: &str) -> Result<Option<String>, String> {
     } else {
         Ok(Some(api_key))
     }
+}
+
+#[cfg(not(windows))]
+fn read_credential_api_key(_target: &str) -> Result<Option<String>, String> {
+    Ok(None)
 }
 
 #[cfg(windows)]
@@ -1299,6 +1306,7 @@ async fn post_chat_completion(
     prompt: &str,
     stream: bool,
 ) -> Result<reqwest::Response, String> {
+    let is_openrouter = request.provider.eq_ignore_ascii_case("OpenRouter");
     let api_key = if request.provider.eq_ignore_ascii_case("Google") {
         let request_api_key = request
             .api_key
@@ -1379,11 +1387,26 @@ async fn post_chat_completion(
         } else {
             request_api_key
         }
+    } else if is_openrouter {
+        let request_api_key = request
+            .api_key
+            .as_deref()
+            .map(normalize_google_api_key)
+            .unwrap_or_default();
+        if request_api_key.is_empty() {
+            load_openrouter_api_key()?
+        } else {
+            request_api_key
+        }
     } else if request.provider.eq_ignore_ascii_case("Ollama") {
         DEFAULT_OLLAMA_API_KEY.to_string()
     } else {
         DEFAULT_LM_API_KEY.to_string()
     };
+
+    if is_openrouter && api_key.is_empty() {
+        return Err("Enter your OpenRouter API Key.".to_string());
+    }
 
     let mut body = json!({
         "model": request.model_name,
@@ -1405,7 +1428,14 @@ async fn post_chat_completion(
         let is_unsloth = request.provider.eq_ignore_ascii_case("Unsloth Desktop")
             || request.provider.eq_ignore_ascii_case("UnslothDesktop")
             || request.provider.eq_ignore_ascii_case("Unsloth");
-        if is_unsloth && thinking.eq_ignore_ascii_case("disabled") {
+        if is_openrouter {
+            let effort = if thinking.eq_ignore_ascii_case("disabled") {
+                "none"
+            } else {
+                thinking
+            };
+            body["reasoning"] = json!({ "effort": effort });
+        } else if is_unsloth && thinking.eq_ignore_ascii_case("disabled") {
             body["enable_thinking"] = json!(false);
         } else {
             body["thinking"] = json!(thinking);
@@ -1532,7 +1562,9 @@ fn char_count(text: &str) -> usize {
 
 fn models_endpoint(base_url: &str) -> String {
     let trimmed = base_url.trim_end_matches('/');
-    if trimmed.ends_with("/models") {
+    if trimmed == "https://openrouter.ai/api/v1" {
+        format!("{trimmed}/models?input_modalities=text&output_modalities=text&endpoints=%2Fapi%2Fv1%2Fchat%2Fcompletions")
+    } else if trimmed.ends_with("/models") {
         trimmed.to_string()
     } else {
         format!("{trimmed}/models")
@@ -1635,6 +1667,9 @@ fn format_stream_error(
         || request.provider.eq_ignore_ascii_case("OpenCodeGo")
     {
         "Please ensure OpenCode Go endpoint is correct and your API Key is valid.".to_string()
+    } else if request.provider.eq_ignore_ascii_case("OpenRouter") {
+        "Please ensure your OpenRouter API key is valid and the selected model is available."
+            .to_string()
     } else {
         "Please ensure Google endpoint is correct and your API Key is valid.".to_string()
     };
@@ -1790,6 +1825,8 @@ fn main() {
             save_opencode_zen_api_key,
             load_opencode_go_api_key,
             save_opencode_go_api_key,
+            load_openrouter_api_key,
+            save_openrouter_api_key,
             fetch_provider_models,
             translate_text,
             summarize_text,

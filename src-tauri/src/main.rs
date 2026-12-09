@@ -1277,7 +1277,10 @@ fn is_opencode_provider(provider: &str) -> bool {
 }
 
 fn is_opencode_base_url(base_url: &str) -> bool {
-    base_url.trim().to_ascii_lowercase().contains("opencode.ai/zen")
+    base_url
+        .trim()
+        .to_ascii_lowercase()
+        .contains("opencode.ai/zen")
 }
 
 // OpenCode Zen/Go reject requests without `x-opencode-session` (400 MissingSessionID).
@@ -1313,31 +1316,253 @@ fn normalize_thinking_level(value: &str) -> Option<&'static str> {
     }
 }
 
-fn google_reasoning_effort(thinking: &str, model_name: &str) -> Option<&'static str> {
-    let model = model_name.to_ascii_lowercase();
-    let effort = match thinking {
-        "none" | "minimal" => "minimal",
-        "low" => "low",
-        "medium" => "medium",
-        "high" | "xhigh" | "max" => "high",
-        _ => return None,
-    };
+const THINKING_LEVELS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-    // Gemma 4 models expose only the minimal/high thinking levels.
-    if model.contains("gemma") {
-        return Some(if matches!(effort, "minimal" | "low") {
-            "minimal"
-        } else {
-            "high"
-        });
+const GOOGLE_GEMMA_LEVELS: &[&str] = &["minimal", "high"];
+const GOOGLE_GEMINI_4_HYDROGEN_NEON_LEVELS: &[&str] = &["low", "medium", "high", "xhigh"];
+const GOOGLE_GEMINI_4_CARBON_ARGON_LEVELS: &[&str] = &["low", "medium", "high"];
+const GOOGLE_GEMINI_3_8_FLASH_LEVELS: &[&str] = &["low", "medium", "high"];
+const GOOGLE_GEMINI_3_6_FLASH_LEVELS: &[&str] = &["minimal", "low", "medium", "high"];
+const GOOGLE_GEMINI_3_1_PRO_LEVELS: &[&str] = &["low", "medium", "high"];
+const GOOGLE_GEMINI_3_PRO_LEVELS: &[&str] = &["low", "high"];
+const GOOGLE_GEMINI_2_5_FLASH_LEVELS: &[&str] = &["none", "minimal", "low", "medium", "high"];
+const GOOGLE_GEMINI_2_5_PRO_LEVELS: &[&str] = &["minimal", "low", "medium", "high"];
+
+const CEREBRAS_GEMMA_LEVELS: &[&str] = &["none", "low", "medium", "high"];
+const CEREBRAS_GPT_OSS_LEVELS: &[&str] = &["low", "medium", "high"];
+const CEREBRAS_QWEN_LEVELS: &[&str] = &["none", "low", "medium", "high"];
+const CEREBRAS_GLM_LEVELS: &[&str] = &["low", "high", "max"];
+const CEREBRAS_KIMI_LEVELS: &[&str] = &["low", "medium", "high", "max"];
+
+const OLLAMA_GEMMA_LEVELS: &[&str] = &["none", "high"];
+const OLLAMA_GPT_OSS_LEVELS: &[&str] = &["low", "medium", "high"];
+
+const NON_REASONING_MODEL_PATTERNS: &[&str] = &[
+    "llama3.2",
+    "llama-3.2",
+    "llama3.1",
+    "llama-3.1",
+    "llama3",
+    "llama-3",
+    "gemma3",
+    "gemma-3",
+    "gemma2",
+    "gemma-2",
+    "gemma:2",
+    "gemma:3",
+    "mistral",
+    "phi3",
+    "phi-3",
+    "phi4",
+    "phi-4",
+    "qwen2.5",
+    "qwen-2.5",
+    "translategemma",
+];
+
+fn thinking_rank(level: &str) -> Option<usize> {
+    THINKING_LEVELS.iter().position(|&item| item == level)
+}
+
+fn nearest_supported_level(level: &str, supported: &[&'static str]) -> Option<&'static str> {
+    let rank = thinking_rank(level)?;
+    supported.iter().copied().min_by_key(|item| {
+        let item_rank = thinking_rank(*item).unwrap_or(usize::MAX);
+        (item_rank.abs_diff(rank), item_rank)
+    })
+}
+
+fn resolve_supported_level(
+    level: &str,
+    supported: &[&'static str],
+    minimal_maps_to_none: bool,
+) -> Option<&'static str> {
+    if let Some(exact) = supported.iter().copied().find(|&item| item == level) {
+        return Some(exact);
     }
 
-    // Gemini Pro models accept only low/high; the other Gemini models also accept minimal/medium.
-    let supports_mid_levels = !model.contains("pro");
-    if supports_mid_levels || matches!(effort, "low" | "high") {
-        Some(effort)
+    if level == "minimal" {
+        if minimal_maps_to_none {
+            if let Some(none) = supported.iter().copied().find(|&item| item == "none") {
+                return Some(none);
+            }
+        }
+        if let Some(low) = supported.iter().copied().find(|&item| item == "low") {
+            return Some(low);
+        }
+        if let Some(minimal) = supported.iter().copied().find(|&item| item == "minimal") {
+            return Some(minimal);
+        }
+    }
+
+    if level == "none" {
+        return supported
+            .iter()
+            .copied()
+            .min_by_key(|item| thinking_rank(*item).unwrap_or(usize::MAX));
+    }
+
+    nearest_supported_level(level, supported)
+}
+
+fn passthrough_effort(thinking: &str) -> Option<&'static str> {
+    match thinking {
+        "none" => Some("none"),
+        "minimal" => Some("minimal"),
+        "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" => Some("high"),
+        "xhigh" => Some("xhigh"),
+        "max" => Some("max"),
+        _ => None,
+    }
+}
+
+fn google_supported_levels(model_name: &str) -> Option<&'static [&'static str]> {
+    let model = model_name.to_ascii_lowercase();
+    if model.contains("gemma") {
+        Some(GOOGLE_GEMMA_LEVELS)
+    } else if model.contains("hydrogen") || model.contains("neon") {
+        Some(GOOGLE_GEMINI_4_HYDROGEN_NEON_LEVELS)
+    } else if model.contains("carbon") || model.contains("argon") {
+        Some(GOOGLE_GEMINI_4_CARBON_ARGON_LEVELS)
+    } else if model.contains("3.8-flash") {
+        Some(GOOGLE_GEMINI_3_8_FLASH_LEVELS)
+    } else if model.contains("3.6-flash") {
+        Some(GOOGLE_GEMINI_3_6_FLASH_LEVELS)
+    } else if model.contains("3.1-pro") {
+        Some(GOOGLE_GEMINI_3_1_PRO_LEVELS)
+    } else if model.contains("gemini-3-pro") {
+        Some(GOOGLE_GEMINI_3_PRO_LEVELS)
+    } else if model.contains("2.5-flash") {
+        Some(GOOGLE_GEMINI_2_5_FLASH_LEVELS)
+    } else if model.contains("2.5-pro") {
+        Some(GOOGLE_GEMINI_2_5_PRO_LEVELS)
     } else {
-        Some("low")
+        None
+    }
+}
+
+fn google_reasoning_effort(thinking: &str, model_name: &str) -> Option<&'static str> {
+    if let Some(supported) = google_supported_levels(model_name) {
+        return resolve_supported_level(thinking, supported, false);
+    }
+
+    // Aliases such as gemini-pro-latest can point at different models over time.
+    // Preserve the requested level instead of guessing from the alias name.
+    match thinking {
+        "none" | "minimal" => Some("minimal"),
+        "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" => Some("high"),
+        "xhigh" => Some("xhigh"),
+        "max" => Some("max"),
+        _ => None,
+    }
+}
+
+fn cerebras_supported_levels(model_name: &str) -> Option<&'static [&'static str]> {
+    let model = model_name.to_ascii_lowercase();
+    if model.contains("gemma") {
+        Some(CEREBRAS_GEMMA_LEVELS)
+    } else if model.contains("gpt-oss") {
+        Some(CEREBRAS_GPT_OSS_LEVELS)
+    } else if model.contains("qwen") {
+        Some(CEREBRAS_QWEN_LEVELS)
+    } else if model.contains("glm") {
+        Some(CEREBRAS_GLM_LEVELS)
+    } else if model.contains("kimi") {
+        Some(CEREBRAS_KIMI_LEVELS)
+    } else {
+        None
+    }
+}
+
+fn cerebras_reasoning_effort(thinking: &str, model_name: &str) -> Option<&'static str> {
+    let model = model_name.to_ascii_lowercase();
+    if let Some(supported) = cerebras_supported_levels(&model) {
+        return resolve_supported_level(thinking, supported, model.contains("gemma"));
+    }
+    passthrough_effort(thinking)
+}
+
+fn ollama_supported_levels(model_name: &str) -> Option<&'static [&'static str]> {
+    let model = model_name.to_ascii_lowercase();
+    if model.contains("gemma4") || model.contains("gemma-4") || model.contains("gemma_4") {
+        Some(OLLAMA_GEMMA_LEVELS)
+    } else if model.contains("gpt-oss") {
+        Some(OLLAMA_GPT_OSS_LEVELS)
+    } else {
+        None
+    }
+}
+
+fn ollama_reasoning_effort(thinking: &str, model_name: &str) -> Option<&'static str> {
+    let model = model_name.to_ascii_lowercase();
+    if let Some(supported) = ollama_supported_levels(&model) {
+        return resolve_supported_level(thinking, supported, model.contains("gemma"));
+    }
+    passthrough_effort(thinking)
+}
+
+fn is_likely_non_reasoning_model(model_name: &str) -> bool {
+    let model = model_name.to_ascii_lowercase();
+    NON_REASONING_MODEL_PATTERNS
+        .iter()
+        .any(|pattern| model.contains(pattern))
+}
+
+fn is_ollama_provider(provider: &str) -> bool {
+    provider.eq_ignore_ascii_case("Ollama") || provider.eq_ignore_ascii_case("Ollama Cloud")
+}
+
+fn is_unsloth_provider(provider: &str) -> bool {
+    provider.eq_ignore_ascii_case("Unsloth Desktop")
+        || provider.eq_ignore_ascii_case("UnslothDesktop")
+        || provider.eq_ignore_ascii_case("Unsloth")
+}
+
+fn apply_thinking_parameters(body: &mut Value, provider: &str, model_name: &str, thinking: &str) {
+    if provider.eq_ignore_ascii_case("OpenRouter") {
+        body["reasoning"] = json!({ "effort": thinking });
+        return;
+    }
+
+    if provider.eq_ignore_ascii_case("Google") {
+        if let Some(effort) = google_reasoning_effort(thinking, model_name) {
+            body["reasoning_effort"] = json!(effort);
+        }
+        return;
+    }
+
+    if is_unsloth_provider(provider) {
+        let model = model_name.to_ascii_lowercase();
+        if thinking == "none" || (model.contains("gemma") && thinking == "minimal") {
+            body["enable_thinking"] = json!(false);
+        } else if model.contains("gemma") {
+            body["enable_thinking"] = json!(true);
+        } else {
+            body["reasoning_effort"] = json!(thinking);
+        }
+        return;
+    }
+
+    if (provider.eq_ignore_ascii_case("LM Studio") || is_ollama_provider(provider))
+        && is_likely_non_reasoning_model(model_name)
+    {
+        return;
+    }
+
+    let effort = if provider.eq_ignore_ascii_case("Cerebras") {
+        cerebras_reasoning_effort(thinking, model_name)
+    } else if is_ollama_provider(provider) {
+        ollama_reasoning_effort(thinking, model_name)
+    } else {
+        passthrough_effort(thinking)
+    };
+
+    if let Some(effort) = effort {
+        body["reasoning_effort"] = json!(effort);
     }
 }
 
@@ -1461,22 +1686,12 @@ async fn post_chat_completion(
         "stream": stream,
     });
 
-    if let Some(thinking) = request.thinking.as_deref().and_then(normalize_thinking_level) {
-        let is_unsloth = request.provider.eq_ignore_ascii_case("Unsloth Desktop")
-            || request.provider.eq_ignore_ascii_case("UnslothDesktop")
-            || request.provider.eq_ignore_ascii_case("Unsloth");
-        if is_openrouter {
-            body["reasoning"] = json!({ "effort": thinking });
-        } else if request.provider.eq_ignore_ascii_case("Google") {
-            // Gemini's OpenAI-compatible endpoint rejects the generic thinking field and only accepts reasoning_effort.
-            if let Some(effort) = google_reasoning_effort(thinking, &request.model_name) {
-                body["reasoning_effort"] = json!(effort);
-            }
-        } else if is_unsloth && matches!(thinking, "none" | "minimal") {
-            body["enable_thinking"] = json!(false);
-        } else {
-            body["thinking"] = json!(thinking);
-        }
+    if let Some(thinking) = request
+        .thinking
+        .as_deref()
+        .and_then(normalize_thinking_level)
+    {
+        apply_thinking_parameters(&mut body, &request.provider, &request.model_name, thinking);
     }
 
     let mut http_request = client
@@ -1877,4 +2092,113 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod thinking_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn body_for(provider: &str, model: &str, level: &str) -> Value {
+        let mut body = json!({});
+        apply_thinking_parameters(&mut body, provider, model, level);
+        body
+    }
+
+    #[test]
+    fn google_gemma_4_keeps_minimal() {
+        let body = body_for("Google", "gemma-4-31b-it", "minimal");
+        assert_eq!(body["reasoning_effort"], json!("minimal"));
+        assert!(body.get("thinking").is_none());
+    }
+
+    #[test]
+    fn google_gemini_4_hydrogen_keeps_xhigh() {
+        let body = body_for("Google", "gemini-4-hydrogen", "xhigh");
+        assert_eq!(body["reasoning_effort"], json!("xhigh"));
+    }
+
+    #[test]
+    fn google_gemini_3_1_pro_keeps_medium() {
+        let body = body_for("Google", "gemini-3.1-pro", "medium");
+        assert_eq!(body["reasoning_effort"], json!("medium"));
+    }
+
+    #[test]
+    fn google_gemini_2_5_flash_keeps_none() {
+        let body = body_for("Google", "gemini-2.5-flash", "none");
+        assert_eq!(body["reasoning_effort"], json!("none"));
+    }
+
+    #[test]
+    fn google_gemini_2_5_pro_maps_none_to_minimal() {
+        let body = body_for("Google", "gemini-2.5-pro", "none");
+        assert_eq!(body["reasoning_effort"], json!("minimal"));
+    }
+
+    #[test]
+    fn google_alias_preserves_xhigh() {
+        let body = body_for("Google", "gemini-pro-latest", "xhigh");
+        assert_eq!(body["reasoning_effort"], json!("xhigh"));
+    }
+
+    #[test]
+    fn cerebras_uses_reasoning_effort() {
+        let body = body_for("Cerebras", "gemma-4-31b", "high");
+        assert_eq!(body["reasoning_effort"], json!("high"));
+        assert!(body.get("thinking").is_none());
+    }
+
+    #[test]
+    fn cerebras_gemma_maps_minimal_to_none() {
+        let body = body_for("Cerebras", "gemma-4-31b", "minimal");
+        assert_eq!(body["reasoning_effort"], json!("none"));
+    }
+
+    #[test]
+    fn ollama_uses_reasoning_effort() {
+        let body = body_for("Ollama", "gpt-oss:20b", "high");
+        assert_eq!(body["reasoning_effort"], json!("high"));
+        assert!(body.get("thinking").is_none());
+    }
+
+    #[test]
+    fn ollama_gemma_maps_minimal_to_none() {
+        let body = body_for("Ollama", "gemma4:31b", "minimal");
+        assert_eq!(body["reasoning_effort"], json!("none"));
+    }
+
+    #[test]
+    fn unsloth_gemma_uses_enable_thinking() {
+        let body = body_for("Unsloth Desktop", "gemma-4-26b-a4b-it", "minimal");
+        assert_eq!(body["enable_thinking"], json!(false));
+        assert!(body.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn unsloth_graded_model_keeps_minimal() {
+        let body = body_for("Unsloth Desktop", "qwen3", "minimal");
+        assert_eq!(body["reasoning_effort"], json!("minimal"));
+        assert!(body.get("enable_thinking").is_none());
+    }
+
+    #[test]
+    fn openrouter_uses_nested_reasoning_effort() {
+        let body = body_for("OpenRouter", "openrouter/free", "high");
+        assert_eq!(body["reasoning"]["effort"], json!("high"));
+        assert!(body.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn opencode_preserves_max() {
+        let body = body_for("OpenCode Go", "deepseek-v4-pro", "max");
+        assert_eq!(body["reasoning_effort"], json!("max"));
+    }
+
+    #[test]
+    fn non_reasoning_local_model_omits_parameters() {
+        let body = body_for("Ollama", "llama3.2", "high");
+        assert!(body.get("reasoning_effort").is_none());
+        assert!(body.get("thinking").is_none());
+    }
 }

@@ -1,0 +1,34 @@
+[
+  {
+    "name": "explicit Korean source",
+    "text": "안녕하세요",
+    "source": "Korean",
+    "document": null,
+    "target": "English",
+    "expected": "Korean"
+  },
+  {
+    "name": "auto-detected Japanese kana",
+    "text": "これは日本語の文章です。",
+    "source": null,
+    "document": null,
+    "target": "English",
+    "expected": "Japanese"
+  },
+  {
+    "name": "Japanese document context",
+    "text": "東京都",
+    "source": null,
+    "document": "Japanese",
+    "target": "Korean",
+    "expected": "Japanese"
+  },
+  {
+    "name": "auto-detect English",
+    "text": "Hello world",
+    "source": null,
+    "document": null,
+    "target": "Korean",
+    "expected": "Auto Detect"
+  }
+]

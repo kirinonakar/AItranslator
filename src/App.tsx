@@ -57,6 +57,7 @@ import {
 } from "./constants";
 import type { AiRequest, DroppedTextFile, FileTranslationResult, Language, Provider, StreamPayload, TabId, Theme, ThinkingLevel } from "./types";
 import { createFormattedPrompt, resolveSourceLanguage } from "./translation";
+import { normalizeThinkingLevel, resolveThinking } from "./thinking";
 
 const clampNumber = (value: number, minimum: number, maximum: number) => {
   if (Number.isNaN(value)) return minimum;
@@ -194,12 +195,6 @@ const readInitialProvider = (): Provider => {
   if (normalized === "openrouter") return "OpenRouter";
   if (normalized === "lm studio" || normalized === "lmstudio") return "LM Studio";
   return "LM Studio";
-};
-
-const normalizeThinkingLevel = (value: string | null | undefined): ThinkingLevel => {
-  const normalized = (value ?? "").trim().toLowerCase();
-  if (normalized === "disabled") return "none";
-  return THINKING_LEVELS.includes(normalized as ThinkingLevel) ? (normalized as ThinkingLevel) : "default";
 };
 
 const readInitialThinking = (): ThinkingLevel => normalizeThinkingLevel(localStorage.getItem("thinking"));
@@ -342,41 +337,8 @@ const splitTextIntoChunks = (text: string, maxChunkSize: number) => {
   return chunks;
 };
 
-const googleReasoningEffort = (level: ThinkingLevel, modelName: string): string | undefined => {
-  if (level === "default") return undefined;
-
-  const model = modelName.toLowerCase();
-  const effort = level === "none" || level === "minimal"
-    ? "minimal"
-    : level === "low"
-      ? "low"
-      : level === "medium"
-        ? "medium"
-        : "high";
-
-  // Gemma 4 models expose only the minimal/high thinking levels.
-  if (model.includes("gemma")) return effort === "low" || effort === "minimal" ? "minimal" : "high";
-
-  // Gemini Pro models accept only low/high; the other Gemini models also accept minimal/medium.
-  const supportsMidLevels = !model.includes("pro");
-  return supportsMidLevels || effort === "low" || effort === "high" ? effort : "low";
-};
-
-const buildThinkingParameters = (thinking: ThinkingLevel, provider: Provider, modelName: string) => {
-  const level = normalizeThinkingLevel(thinking);
-  if (level === "default") return {};
-  if (provider === "OpenRouter") return { reasoning: { effort: level } };
-  if (provider === "Google") {
-    // Gemini's OpenAI-compatible endpoint rejects the generic thinking field and only accepts reasoning_effort.
-    const effort = googleReasoningEffort(level, modelName);
-    return effort ? { reasoning_effort: effort } : {};
-  }
-  if (provider === "Unsloth Desktop") {
-    // Unsloth Desktop only exposes an on/off switch, so the lowest levels turn thinking off.
-    return level === "none" || level === "minimal" ? { enable_thinking: false } : { thinking: level };
-  }
-  return { thinking: level };
-};
+const buildThinkingParameters = (thinking: ThinkingLevel, provider: Provider, modelName: string) =>
+  resolveThinking(provider, modelName, thinking).parameters;
 
 const postBrowserChatCompletion = async (request: AiRequest, prompt: string, stream: boolean, signal?: AbortSignal) => {
   const apiKey = providerRequiresApiKey(request.provider)
@@ -623,6 +585,10 @@ function App() {
 
   const [temperature, setTemperature] = useState(0.3);
   const [thinking, setThinking] = useState<ThinkingLevel>(readInitialThinking);
+  const thinkingResolution = useMemo(
+    () => resolveThinking(provider, modelName, thinking),
+    [modelName, provider, thinking],
+  );
   const [sourceLang, setSourceLang] = useState<Language>("Auto Detect");
   const [targetLang, setTargetLang] = useState<Language>("Korean");
   const [activeTab, setActiveTab] = useState<TabId>("text");
@@ -1526,6 +1492,7 @@ function App() {
                     </option>
                   ))}
                 </select>
+                <small>{thinkingResolution.description}</small>
               </label>
             </section>
 

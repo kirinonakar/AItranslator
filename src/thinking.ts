@@ -32,11 +32,14 @@ const GOOGLE_GEMINI_2_5_PRO_LEVELS: Effort[] = ["minimal", "low", "medium", "hig
 const CEREBRAS_GEMMA_LEVELS: Effort[] = ["none", "low", "medium", "high"];
 const CEREBRAS_GPT_OSS_LEVELS: Effort[] = ["low", "medium", "high"];
 const CEREBRAS_QWEN_LEVELS: Effort[] = ["none", "low", "medium", "high"];
-const CEREBRAS_GLM_LEVELS: Effort[] = ["low", "high", "max"];
-const CEREBRAS_KIMI_LEVELS: Effort[] = ["low", "medium", "high", "max"];
+const CEREBRAS_GLM_4_7_LEVELS: Effort[] = ["none", "low", "medium", "high"];
+const CEREBRAS_GLM_5_3_LEVELS: Effort[] = ["low", "high", "max"];
+const CEREBRAS_KIMI_K3_LEVELS: Effort[] = ["low", "high", "max"];
+const CEREBRAS_KIMI_K3_1_LEVELS: Effort[] = ["low", "medium", "high", "max"];
 
-const OLLAMA_GEMMA_LEVELS: Effort[] = ["none", "high"];
+const OLLAMA_GEMMA_LEVELS: Effort[] = ["none", "low", "medium", "high"];
 const OLLAMA_GPT_OSS_LEVELS: Effort[] = ["low", "medium", "high"];
+const UNSLOTH_GPT_OSS_LEVELS: Effort[] = ["low", "medium", "high"];
 
 const NON_REASONING_PATTERNS = [
   "llama3.2",
@@ -51,7 +54,6 @@ const NON_REASONING_PATTERNS = [
   "gemma-2",
   "gemma:2",
   "gemma:3",
-  "mistral",
   "phi3",
   "phi-3",
   "phi4",
@@ -120,24 +122,42 @@ const googleReasoningEffort = (level: Effort, modelName: string): Effort => {
   const supported = googleSupportedLevels(modelName);
   if (supported) return resolveSupportedLevel(level, supported);
 
-  // Aliases such as gemini-pro-latest can point at different models over time.
-  // Preserve the requested level instead of guessing from the alias name.
-  return level === "none" ? "minimal" : level;
+  // Aliases can point at different models over time. Keep the documented
+  // low/medium/high range, but do not send xhigh/max unless the exact model is known.
+  if (level === "none" || level === "minimal") return "minimal";
+  if (level === "xhigh" || level === "max") return "high";
+  return level;
 };
+
+const isCerebrasKimiK27Code = (model: string) =>
+  model.includes("kimi-k2.7") || model.includes("kimi k2.7") || model.includes("kimi-k2-7");
+
+const isCerebrasKimiK31 = (model: string) =>
+  model.includes("kimi-k3.1") || model.includes("kimi k3.1") || model.includes("kimi-k3-1");
 
 const cerebrasSupportedLevels = (modelName: string): Effort[] | undefined => {
   const model = modelName.toLowerCase();
   if (model.includes("gemma")) return CEREBRAS_GEMMA_LEVELS;
   if (model.includes("gpt-oss")) return CEREBRAS_GPT_OSS_LEVELS;
   if (model.includes("qwen")) return CEREBRAS_QWEN_LEVELS;
-  if (model.includes("glm")) return CEREBRAS_GLM_LEVELS;
-  if (model.includes("kimi")) return CEREBRAS_KIMI_LEVELS;
+  if (model.includes("glm")) {
+    if (model.includes("glm-4.7") || model.includes("glm4.7") || model.includes("glm-4-7")) {
+      return CEREBRAS_GLM_4_7_LEVELS;
+    }
+    return CEREBRAS_GLM_5_3_LEVELS;
+  }
+  if (model.includes("kimi")) {
+    if (isCerebrasKimiK31(model)) return CEREBRAS_KIMI_K3_1_LEVELS;
+    if (model.includes("kimi-k3") || model.includes("kimi k3")) return CEREBRAS_KIMI_K3_LEVELS;
+  }
   return undefined;
 };
 
-const cerebrasReasoningEffort = (level: Effort, modelName: string): Effort => {
-  const supported = cerebrasSupportedLevels(modelName);
-  return supported ? resolveSupportedLevel(level, supported, modelName.toLowerCase().includes("gemma")) : level;
+const cerebrasReasoningEffort = (level: Effort, modelName: string): Effort | undefined => {
+  const model = modelName.toLowerCase();
+  if (isCerebrasKimiK27Code(model)) return undefined;
+  const supported = cerebrasSupportedLevels(model);
+  return supported ? resolveSupportedLevel(level, supported, model.includes("gemma")) : level;
 };
 
 const ollamaSupportedLevels = (modelName: string): Effort[] | undefined => {
@@ -158,21 +178,31 @@ const isLikelyNonReasoningModel = (modelName: string) => {
 };
 
 const unslothThinking = (level: Effort, modelName: string): ProviderThinking => {
-  const onOffModel = modelName.toLowerCase().includes("gemma");
-  if (level === "none" || (onOffModel && level === "minimal")) {
+  const model = modelName.toLowerCase();
+  if (model.includes("gemma")) {
+    const enableThinking = level !== "none" && level !== "minimal";
+    return {
+      parameters: { enable_thinking: enableThinking },
+      field: "enable_thinking",
+      applied: String(enableThinking),
+      transformed: enableThinking ? level !== "high" : level !== "none",
+    };
+  }
+  if (model.includes("gpt-oss")) {
+    const effort = resolveSupportedLevel(level, UNSLOTH_GPT_OSS_LEVELS);
+    return {
+      parameters: { reasoning_effort: effort },
+      field: "reasoning_effort",
+      applied: effort,
+      transformed: effort !== level,
+    };
+  }
+  if (level === "none") {
     return {
       parameters: { enable_thinking: false },
       field: "enable_thinking",
       applied: "false",
-      transformed: level !== "none",
-    };
-  }
-  if (onOffModel) {
-    return {
-      parameters: { enable_thinking: true },
-      field: "enable_thinking",
-      applied: "true",
-      transformed: level !== "high",
+      transformed: false,
     };
   }
   return {
@@ -228,11 +258,15 @@ export const resolveThinking = (provider: Provider, modelName: string, thinking:
     return { parameters: {}, transformed: false, description: "Not sent (non-reasoning model)" };
   }
 
-  let effort = level;
+  let effort: Effort | undefined = level;
   if (provider === "Cerebras") {
     effort = cerebrasReasoningEffort(level, modelName);
   } else if (provider === "Ollama" || provider === "Ollama Cloud") {
     effort = ollamaReasoningEffort(level, modelName);
+  }
+
+  if (!effort) {
+    return { parameters: {}, transformed: false, description: "Not sent (reasoning level is not configurable)" };
   }
 
   return {

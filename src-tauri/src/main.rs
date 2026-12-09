@@ -1331,11 +1331,14 @@ const GOOGLE_GEMINI_2_5_PRO_LEVELS: &[&str] = &["minimal", "low", "medium", "hig
 const CEREBRAS_GEMMA_LEVELS: &[&str] = &["none", "low", "medium", "high"];
 const CEREBRAS_GPT_OSS_LEVELS: &[&str] = &["low", "medium", "high"];
 const CEREBRAS_QWEN_LEVELS: &[&str] = &["none", "low", "medium", "high"];
-const CEREBRAS_GLM_LEVELS: &[&str] = &["low", "high", "max"];
-const CEREBRAS_KIMI_LEVELS: &[&str] = &["low", "medium", "high", "max"];
+const CEREBRAS_GLM_4_7_LEVELS: &[&str] = &["none", "low", "medium", "high"];
+const CEREBRAS_GLM_5_3_LEVELS: &[&str] = &["low", "high", "max"];
+const CEREBRAS_KIMI_K3_LEVELS: &[&str] = &["low", "high", "max"];
+const CEREBRAS_KIMI_K3_1_LEVELS: &[&str] = &["low", "medium", "high", "max"];
 
-const OLLAMA_GEMMA_LEVELS: &[&str] = &["none", "high"];
+const OLLAMA_GEMMA_LEVELS: &[&str] = &["none", "low", "medium", "high"];
 const OLLAMA_GPT_OSS_LEVELS: &[&str] = &["low", "medium", "high"];
+const UNSLOTH_GPT_OSS_LEVELS: &[&str] = &["low", "medium", "high"];
 
 const NON_REASONING_MODEL_PATTERNS: &[&str] = &[
     "llama3.2",
@@ -1350,7 +1353,6 @@ const NON_REASONING_MODEL_PATTERNS: &[&str] = &[
     "gemma-2",
     "gemma:2",
     "gemma:3",
-    "mistral",
     "phi3",
     "phi-3",
     "phi4",
@@ -1448,17 +1450,24 @@ fn google_reasoning_effort(thinking: &str, model_name: &str) -> Option<&'static 
         return resolve_supported_level(thinking, supported, false);
     }
 
-    // Aliases such as gemini-pro-latest can point at different models over time.
-    // Preserve the requested level instead of guessing from the alias name.
+    // Aliases can point at different models over time. Keep the documented
+    // low/medium/high range, but do not send xhigh/max unless the exact model is known.
     match thinking {
         "none" | "minimal" => Some("minimal"),
         "low" => Some("low"),
         "medium" => Some("medium"),
         "high" => Some("high"),
-        "xhigh" => Some("xhigh"),
-        "max" => Some("max"),
+        "xhigh" | "max" => Some("high"),
         _ => None,
     }
+}
+
+fn is_cerebras_kimi_k2_7_code(model: &str) -> bool {
+    model.contains("kimi-k2.7") || model.contains("kimi k2.7") || model.contains("kimi-k2-7")
+}
+
+fn is_cerebras_kimi_k3_1(model: &str) -> bool {
+    model.contains("kimi-k3.1") || model.contains("kimi k3.1") || model.contains("kimi-k3-1")
 }
 
 fn cerebras_supported_levels(model_name: &str) -> Option<&'static [&'static str]> {
@@ -1470,9 +1479,19 @@ fn cerebras_supported_levels(model_name: &str) -> Option<&'static [&'static str]
     } else if model.contains("qwen") {
         Some(CEREBRAS_QWEN_LEVELS)
     } else if model.contains("glm") {
-        Some(CEREBRAS_GLM_LEVELS)
+        if model.contains("glm-4.7") || model.contains("glm4.7") || model.contains("glm-4-7") {
+            Some(CEREBRAS_GLM_4_7_LEVELS)
+        } else {
+            Some(CEREBRAS_GLM_5_3_LEVELS)
+        }
     } else if model.contains("kimi") {
-        Some(CEREBRAS_KIMI_LEVELS)
+        if is_cerebras_kimi_k3_1(&model) {
+            Some(CEREBRAS_KIMI_K3_1_LEVELS)
+        } else if model.contains("kimi-k3") || model.contains("kimi k3") {
+            Some(CEREBRAS_KIMI_K3_LEVELS)
+        } else {
+            None
+        }
     } else {
         None
     }
@@ -1480,6 +1499,9 @@ fn cerebras_supported_levels(model_name: &str) -> Option<&'static [&'static str]
 
 fn cerebras_reasoning_effort(thinking: &str, model_name: &str) -> Option<&'static str> {
     let model = model_name.to_ascii_lowercase();
+    if is_cerebras_kimi_k2_7_code(&model) {
+        return None;
+    }
     if let Some(supported) = cerebras_supported_levels(&model) {
         return resolve_supported_level(thinking, supported, model.contains("gemma"));
     }
@@ -1537,10 +1559,14 @@ fn apply_thinking_parameters(body: &mut Value, provider: &str, model_name: &str,
 
     if is_unsloth_provider(provider) {
         let model = model_name.to_ascii_lowercase();
-        if thinking == "none" || (model.contains("gemma") && thinking == "minimal") {
+        if model.contains("gemma") {
+            body["enable_thinking"] = json!(thinking != "none" && thinking != "minimal");
+        } else if model.contains("gpt-oss") {
+            let effort =
+                resolve_supported_level(thinking, UNSLOTH_GPT_OSS_LEVELS, false).unwrap_or("low");
+            body["reasoning_effort"] = json!(effort);
+        } else if thinking == "none" {
             body["enable_thinking"] = json!(false);
-        } else if model.contains("gemma") {
-            body["enable_thinking"] = json!(true);
         } else {
             body["reasoning_effort"] = json!(thinking);
         }
@@ -2137,9 +2163,21 @@ mod thinking_tests {
     }
 
     #[test]
-    fn google_alias_preserves_xhigh() {
+    fn google_alias_clamps_xhigh_to_high() {
         let body = body_for("Google", "gemini-pro-latest", "xhigh");
-        assert_eq!(body["reasoning_effort"], json!("xhigh"));
+        assert_eq!(body["reasoning_effort"], json!("high"));
+    }
+
+    #[test]
+    fn google_alias_clamps_max_to_high() {
+        let body = body_for("Google", "gemini-flash-latest", "max");
+        assert_eq!(body["reasoning_effort"], json!("high"));
+    }
+
+    #[test]
+    fn google_alias_keeps_medium() {
+        let body = body_for("Google", "gemini-pro-latest", "medium");
+        assert_eq!(body["reasoning_effort"], json!("medium"));
     }
 
     #[test]
@@ -2156,6 +2194,48 @@ mod thinking_tests {
     }
 
     #[test]
+    fn cerebras_glm_4_7_keeps_none() {
+        let body = body_for("Cerebras", "zai-glm-4.7", "none");
+        assert_eq!(body["reasoning_effort"], json!("none"));
+    }
+
+    #[test]
+    fn cerebras_glm_4_7_maps_max_to_high() {
+        let body = body_for("Cerebras", "zai-glm-4.7", "max");
+        assert_eq!(body["reasoning_effort"], json!("high"));
+    }
+
+    #[test]
+    fn cerebras_glm_5_3_preserves_max() {
+        let body = body_for("Cerebras", "zai-glm-5.3-flash", "max");
+        assert_eq!(body["reasoning_effort"], json!("max"));
+    }
+
+    #[test]
+    fn cerebras_glm_5_3_maps_none_to_low() {
+        let body = body_for("Cerebras", "zai-glm-5.3-flash", "none");
+        assert_eq!(body["reasoning_effort"], json!("low"));
+    }
+
+    #[test]
+    fn cerebras_kimi_k3_maps_medium_to_low() {
+        let body = body_for("Cerebras", "kimi-k3", "medium");
+        assert_eq!(body["reasoning_effort"], json!("low"));
+    }
+
+    #[test]
+    fn cerebras_kimi_k3_1_keeps_medium() {
+        let body = body_for("Cerebras", "kimi-k3.1-pro", "medium");
+        assert_eq!(body["reasoning_effort"], json!("medium"));
+    }
+
+    #[test]
+    fn cerebras_kimi_k2_7_omits_parameters() {
+        let body = body_for("Cerebras", "kimi-k2.7-code", "high");
+        assert!(body.get("reasoning_effort").is_none());
+    }
+
+    #[test]
     fn ollama_uses_reasoning_effort() {
         let body = body_for("Ollama", "gpt-oss:20b", "high");
         assert_eq!(body["reasoning_effort"], json!("high"));
@@ -2166,6 +2246,12 @@ mod thinking_tests {
     fn ollama_gemma_maps_minimal_to_none() {
         let body = body_for("Ollama", "gemma4:31b", "minimal");
         assert_eq!(body["reasoning_effort"], json!("none"));
+    }
+
+    #[test]
+    fn ollama_gemma_keeps_low_enabled() {
+        let body = body_for("Ollama", "gemma4:31b", "low");
+        assert_eq!(body["reasoning_effort"], json!("low"));
     }
 
     #[test]
@@ -2180,6 +2266,12 @@ mod thinking_tests {
         let body = body_for("Unsloth Desktop", "qwen3", "minimal");
         assert_eq!(body["reasoning_effort"], json!("minimal"));
         assert!(body.get("enable_thinking").is_none());
+    }
+
+    #[test]
+    fn unsloth_gpt_oss_maps_max_to_high() {
+        let body = body_for("Unsloth Desktop", "gpt-oss-20b", "max");
+        assert_eq!(body["reasoning_effort"], json!("high"));
     }
 
     #[test]
@@ -2200,5 +2292,11 @@ mod thinking_tests {
         let body = body_for("Ollama", "llama3.2", "high");
         assert!(body.get("reasoning_effort").is_none());
         assert!(body.get("thinking").is_none());
+    }
+
+    #[test]
+    fn mistral_reasoning_model_keeps_parameters() {
+        let body = body_for("Ollama", "mistral-medium-3.5", "high");
+        assert_eq!(body["reasoning_effort"], json!("high"));
     }
 }

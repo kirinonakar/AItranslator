@@ -196,10 +196,13 @@ const readInitialProvider = (): Provider => {
   return "LM Studio";
 };
 
-const readInitialThinking = (): ThinkingLevel => {
-  const saved = localStorage.getItem("thinking");
-  return saved && THINKING_LEVELS.includes(saved as ThinkingLevel) ? (saved as ThinkingLevel) : "default";
+const normalizeThinkingLevel = (value: string | null | undefined): ThinkingLevel => {
+  const normalized = (value ?? "").trim().toLowerCase();
+  if (normalized === "disabled") return "none";
+  return THINKING_LEVELS.includes(normalized as ThinkingLevel) ? (normalized as ThinkingLevel) : "default";
 };
+
+const readInitialThinking = (): ThinkingLevel => normalizeThinkingLevel(localStorage.getItem("thinking"));
 
 const supportedFileExtensions = SUPPORTED_FILE_TYPES.split(",").map((extension) => extension.trim().toLowerCase());
 
@@ -339,6 +342,42 @@ const splitTextIntoChunks = (text: string, maxChunkSize: number) => {
   return chunks;
 };
 
+const googleReasoningEffort = (level: ThinkingLevel, modelName: string): string | undefined => {
+  if (level === "default") return undefined;
+
+  const model = modelName.toLowerCase();
+  const effort = level === "none" || level === "minimal"
+    ? "minimal"
+    : level === "low"
+      ? "low"
+      : level === "medium"
+        ? "medium"
+        : "high";
+
+  // Gemma 4 models expose only the minimal/high thinking levels.
+  if (model.includes("gemma")) return effort === "low" || effort === "minimal" ? "minimal" : "high";
+
+  // Gemini Pro models accept only low/high; the other Gemini models also accept minimal/medium.
+  const supportsMidLevels = !model.includes("pro");
+  return supportsMidLevels || effort === "low" || effort === "high" ? effort : "low";
+};
+
+const buildThinkingParameters = (thinking: ThinkingLevel, provider: Provider, modelName: string) => {
+  const level = normalizeThinkingLevel(thinking);
+  if (level === "default") return {};
+  if (provider === "OpenRouter") return { reasoning: { effort: level } };
+  if (provider === "Google") {
+    // Gemini's OpenAI-compatible endpoint rejects the generic thinking field and only accepts reasoning_effort.
+    const effort = googleReasoningEffort(level, modelName);
+    return effort ? { reasoning_effort: effort } : {};
+  }
+  if (provider === "Unsloth Desktop") {
+    // Unsloth Desktop only exposes an on/off switch, so the lowest levels turn thinking off.
+    return level === "none" || level === "minimal" ? { enable_thinking: false } : { thinking: level };
+  }
+  return { thinking: level };
+};
+
 const postBrowserChatCompletion = async (request: AiRequest, prompt: string, stream: boolean, signal?: AbortSignal) => {
   const apiKey = providerRequiresApiKey(request.provider)
     ? normalizeApiKey(request.apiKey)
@@ -350,13 +389,7 @@ const postBrowserChatCompletion = async (request: AiRequest, prompt: string, str
   }
 
   const { thinking, provider } = request;
-  const thinkingParameters = thinking === "default"
-    ? {}
-    : provider === "OpenRouter"
-      ? { reasoning: { effort: thinking === "disabled" ? "none" : thinking } }
-      : provider === "Unsloth Desktop" && thinking === "disabled"
-        ? { enable_thinking: false }
-        : { thinking };
+  const thinkingParameters = buildThinkingParameters(thinking, provider, request.modelName);
   const response = await fetch("/__chat_completions", {
     method: "POST",
     headers: {
@@ -1489,7 +1522,7 @@ function App() {
                 <select value={thinking} onChange={(event) => setThinking(event.target.value as ThinkingLevel)}>
                   {THINKING_LEVELS.map((level) => (
                     <option value={level} key={level}>
-                      {level === "disabled" ? "disable" : level}
+                      {level}
                     </option>
                   ))}
                 </select>

@@ -1300,6 +1300,47 @@ fn opencode_session_id() -> &'static str {
     })
 }
 
+fn normalize_thinking_level(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "disabled" | "none" => Some("none"),
+        "minimal" => Some("minimal"),
+        "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" => Some("high"),
+        "xhigh" => Some("xhigh"),
+        "max" => Some("max"),
+        _ => None,
+    }
+}
+
+fn google_reasoning_effort(thinking: &str, model_name: &str) -> Option<&'static str> {
+    let model = model_name.to_ascii_lowercase();
+    let effort = match thinking {
+        "none" | "minimal" => "minimal",
+        "low" => "low",
+        "medium" => "medium",
+        "high" | "xhigh" | "max" => "high",
+        _ => return None,
+    };
+
+    // Gemma 4 models expose only the minimal/high thinking levels.
+    if model.contains("gemma") {
+        return Some(if matches!(effort, "minimal" | "low") {
+            "minimal"
+        } else {
+            "high"
+        });
+    }
+
+    // Gemini Pro models accept only low/high; the other Gemini models also accept minimal/medium.
+    let supports_mid_levels = !model.contains("pro");
+    if supports_mid_levels || matches!(effort, "low" | "high") {
+        Some(effort)
+    } else {
+        Some("low")
+    }
+}
+
 async fn post_chat_completion(
     client: &Client,
     request: &AiRequest,
@@ -1420,22 +1461,18 @@ async fn post_chat_completion(
         "stream": stream,
     });
 
-    if let Some(thinking) = request
-        .thinking
-        .as_deref()
-        .filter(|value| !value.eq_ignore_ascii_case("default"))
-    {
+    if let Some(thinking) = request.thinking.as_deref().and_then(normalize_thinking_level) {
         let is_unsloth = request.provider.eq_ignore_ascii_case("Unsloth Desktop")
             || request.provider.eq_ignore_ascii_case("UnslothDesktop")
             || request.provider.eq_ignore_ascii_case("Unsloth");
         if is_openrouter {
-            let effort = if thinking.eq_ignore_ascii_case("disabled") {
-                "none"
-            } else {
-                thinking
-            };
-            body["reasoning"] = json!({ "effort": effort });
-        } else if is_unsloth && thinking.eq_ignore_ascii_case("disabled") {
+            body["reasoning"] = json!({ "effort": thinking });
+        } else if request.provider.eq_ignore_ascii_case("Google") {
+            // Gemini's OpenAI-compatible endpoint rejects the generic thinking field and only accepts reasoning_effort.
+            if let Some(effort) = google_reasoning_effort(thinking, &request.model_name) {
+                body["reasoning_effort"] = json!(effort);
+            }
+        } else if is_unsloth && matches!(thinking, "none" | "minimal") {
             body["enable_thinking"] = json!(false);
         } else {
             body["thinking"] = json!(thinking);

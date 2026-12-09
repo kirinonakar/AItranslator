@@ -76,7 +76,7 @@ export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 export const DEFAULT_OPENROUTER_MODEL = "openrouter/free";
 export const OPENROUTER_MODELS = [DEFAULT_OPENROUTER_MODEL];
 
-export const THINKING_LEVELS: ThinkingLevel[] = ["default", "disabled", "low", "medium", "high", "xhigh", "max"];
+export const THINKING_LEVELS: ThinkingLevel[] = ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 export const PROVIDERS: Provider[] = [
   "LM Studio",

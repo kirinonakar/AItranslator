@@ -216,10 +216,42 @@ const unslothThinking = (level: Effort, modelName: string): ProviderThinking => 
 const describeThinking = (field: string, applied: string, requested: Effort, transformed: boolean) =>
   transformed ? `${field}: ${applied} (from ${requested})` : `${field}: ${applied}`;
 
+const resolveDeepSeekThinking = (level: Effort): ResolvedThinking => {
+  if (level === "none") {
+    return {
+      parameters: { thinking: { type: "disabled" } },
+      field: "thinking.type",
+      applied: "disabled",
+      transformed: false,
+      description: "thinking.type: disabled",
+    };
+  }
+
+  const effort = level === "max" ? "max" : level === "minimal" || level === "low" ? "low" : "high";
+  const transformed = effort !== level;
+  return {
+    parameters: {
+      thinking: { type: "enabled" },
+      reasoning_effort: effort,
+    },
+    field: "thinking.type",
+    applied: `enabled, reasoning_effort: ${effort}`,
+    transformed,
+    description: `thinking.type: enabled, reasoning_effort: ${effort}${transformed ? ` (from ${level})` : ""}`,
+  };
+};
+
 export const resolveThinking = (provider: Provider, modelName: string, thinking: ThinkingLevel): ResolvedThinking => {
   const level = normalizeThinkingLevel(thinking);
   if (level === "default") {
     return { parameters: {}, transformed: false, description: "Not sent (provider default)" };
+  }
+
+  if (
+    (provider === "OpenCode Go" || provider === "OpenCode Zen") &&
+    modelName.toLowerCase().includes("deepseek")
+  ) {
+    return resolveDeepSeekThinking(level);
   }
 
   if (provider === "OpenRouter") {

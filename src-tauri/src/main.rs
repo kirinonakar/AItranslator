@@ -1544,6 +1544,27 @@ fn is_unsloth_provider(provider: &str) -> bool {
         || provider.eq_ignore_ascii_case("Unsloth")
 }
 
+fn deepseek_reasoning_effort(thinking: &str) -> Option<&'static str> {
+    match thinking {
+        "minimal" | "low" => Some("low"),
+        "medium" | "high" | "xhigh" => Some("high"),
+        "max" => Some("max"),
+        _ => None,
+    }
+}
+
+fn apply_deepseek_thinking_parameters(body: &mut Value, thinking: &str) {
+    if thinking == "none" {
+        body["thinking"] = json!({ "type": "disabled" });
+        return;
+    }
+
+    if let Some(effort) = deepseek_reasoning_effort(thinking) {
+        body["thinking"] = json!({ "type": "enabled" });
+        body["reasoning_effort"] = json!(effort);
+    }
+}
+
 fn apply_thinking_parameters(body: &mut Value, provider: &str, model_name: &str, thinking: &str) {
     if provider.eq_ignore_ascii_case("OpenRouter") {
         body["reasoning"] = json!({ "effort": thinking });
@@ -1570,6 +1591,11 @@ fn apply_thinking_parameters(body: &mut Value, provider: &str, model_name: &str,
         } else {
             body["reasoning_effort"] = json!(thinking);
         }
+        return;
+    }
+
+    if is_opencode_provider(provider) && model_name.to_ascii_lowercase().contains("deepseek") {
+        apply_deepseek_thinking_parameters(body, thinking);
         return;
     }
 
@@ -2282,9 +2308,43 @@ mod thinking_tests {
     }
 
     #[test]
-    fn opencode_preserves_max() {
-        let body = body_for("OpenCode Go", "deepseek-v4-pro", "max");
+    fn opencode_deepseek_disables_thinking() {
+        let body = body_for("OpenCode Go", "deepseek-v4-pro", "none");
+        assert_eq!(body["thinking"]["type"], json!("disabled"));
+        assert!(body.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn opencode_deepseek_maps_reasoning_levels() {
+        let minimal = body_for("OpenCode Go", "deepseek-v4-pro", "minimal");
+        assert_eq!(minimal["thinking"]["type"], json!("enabled"));
+        assert_eq!(minimal["reasoning_effort"], json!("low"));
+
+        let medium = body_for("OpenCode Zen", "deepseek-v4-flash", "medium");
+        assert_eq!(medium["thinking"]["type"], json!("enabled"));
+        assert_eq!(medium["reasoning_effort"], json!("high"));
+
+        let max = body_for("OpenCode Go", "deepseek-v4-pro", "max");
+        assert_eq!(max["thinking"]["type"], json!("enabled"));
+        assert_eq!(max["reasoning_effort"], json!("max"));
+    }
+
+    #[test]
+    fn opencode_non_deepseek_keeps_reasoning_effort() {
+        let body = body_for("OpenCode Go", "glm-5", "max");
         assert_eq!(body["reasoning_effort"], json!("max"));
+        assert!(body.get("thinking").is_none());
+    }
+
+    #[test]
+    fn deepseek_formats_stay_provider_specific() {
+        let openrouter = body_for("OpenRouter", "deepseek/deepseek-v4", "none");
+        assert_eq!(openrouter["reasoning"]["effort"], json!("none"));
+        assert!(openrouter.get("thinking").is_none());
+
+        let ollama = body_for("Ollama", "deepseek-v4", "none");
+        assert_eq!(ollama["reasoning_effort"], json!("none"));
+        assert!(ollama.get("thinking").is_none());
     }
 
     #[test]

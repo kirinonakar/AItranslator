@@ -100,8 +100,45 @@ test("OpenRouter uses nested reasoning.effort", () => {
   assert.deepEqual(parameters("OpenRouter", "openrouter/free", "high"), { reasoning: { effort: "high" } });
 });
 
-test("OpenCode preserves max", () => {
-  assert.deepEqual(parameters("OpenCode Go", "deepseek-v4-pro", "max"), { reasoning_effort: "max" });
+test("OpenCode DeepSeek disables thinking", () => {
+  assert.deepEqual(parameters("OpenCode Go", "deepseek-v4-pro", "none"), { thinking: { type: "disabled" } });
+  assert.deepEqual(parameters("OpenCode Zen", "deepseek-v4-flash", "none"), { thinking: { type: "disabled" } });
+});
+
+test("OpenCode DeepSeek maps reasoning levels", () => {
+  assert.deepEqual(parameters("OpenCode Go", "deepseek-v4-pro", "minimal"), {
+    thinking: { type: "enabled" },
+    reasoning_effort: "low",
+  });
+  assert.deepEqual(parameters("OpenCode Go", "deepseek-v4-pro", "low"), {
+    thinking: { type: "enabled" },
+    reasoning_effort: "low",
+  });
+  assert.deepEqual(parameters("OpenCode Go", "deepseek-v4-pro", "medium"), {
+    thinking: { type: "enabled" },
+    reasoning_effort: "high",
+  });
+  assert.deepEqual(parameters("OpenCode Go", "deepseek-v4-pro", "high"), {
+    thinking: { type: "enabled" },
+    reasoning_effort: "high",
+  });
+  assert.deepEqual(parameters("OpenCode Go", "deepseek-v4-pro", "xhigh"), {
+    thinking: { type: "enabled" },
+    reasoning_effort: "high",
+  });
+  assert.deepEqual(parameters("OpenCode Go", "deepseek-v4-pro", "max"), {
+    thinking: { type: "enabled" },
+    reasoning_effort: "max",
+  });
+});
+
+test("OpenCode non-DeepSeek keeps reasoning_effort", () => {
+  assert.deepEqual(parameters("OpenCode Go", "glm-5", "max"), { reasoning_effort: "max" });
+});
+
+test("DeepSeek formats stay provider-specific", () => {
+  assert.deepEqual(parameters("OpenRouter", "deepseek/deepseek-v4", "none"), { reasoning: { effort: "none" } });
+  assert.deepEqual(parameters("Ollama", "deepseek-v4", "none"), { reasoning_effort: "none" });
 });
 
 test("non-reasoning local model omits parameters", () => {

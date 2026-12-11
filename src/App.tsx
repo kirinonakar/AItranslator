@@ -585,10 +585,6 @@ function App() {
 
   const [temperature, setTemperature] = useState(0.3);
   const [thinking, setThinking] = useState<ThinkingLevel>(readInitialThinking);
-  const thinkingResolution = useMemo(
-    () => resolveThinking(provider, modelName, thinking),
-    [modelName, provider, thinking],
-  );
   const [sourceLang, setSourceLang] = useState<Language>("Auto Detect");
   const [targetLang, setTargetLang] = useState<Language>("Korean");
   const [activeTab, setActiveTab] = useState<TabId>("text");
@@ -1425,7 +1421,6 @@ function App() {
               <label className="field">
                 <span>Server URL</span>
                 <input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} disabled={isKeyRequired} />
-                <small>API endpoint address</small>
               </label>
 
               <label className="field">
@@ -1492,7 +1487,6 @@ function App() {
                     </option>
                   ))}
                 </select>
-                <small>{thinkingResolution.description}</small>
               </label>
             </section>
 
